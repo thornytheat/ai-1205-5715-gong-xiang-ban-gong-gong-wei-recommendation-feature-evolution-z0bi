@@ -87,6 +87,7 @@ class DensityNormReport:
     stats_by_metric: dict[str, MetricWelfordStats]
     normalized_rows: tuple[NormalizedDensityRow, ...] = field(default_factory=tuple)
     collapsed_metrics: tuple[str, ...] = field(default_factory=tuple)
+    cache_write_rejected: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -97,4 +98,5 @@ class DensityNormReport:
             "stats_by_metric": {k: v.to_dict() for k, v in self.stats_by_metric.items()},
             "normalized_rows": [r.to_dict() for r in self.normalized_rows],
             "collapsed_metrics": list(self.collapsed_metrics),
+            "cache_write_rejected": self.cache_write_rejected,
         }

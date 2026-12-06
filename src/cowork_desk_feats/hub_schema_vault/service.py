@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from cowork_desk_feats.core.cache_coexistence import CoexistencePolicy
 from cowork_desk_feats.core.hub_sqlite import connect_wal
 from cowork_desk_feats.hub_schema_vault.contracts import (
     BridgedFeatureFrame,
@@ -34,13 +35,19 @@ class HubSchemaVaultService:
         self,
         generation: FeatureViewGeneration | dict[str, Any],
         strict_window: bool = True,
+        allow_activated_rewrite: bool = False,
     ) -> dict[str, Any]:
         spec = (
             generation
             if isinstance(generation, FeatureViewGeneration)
             else FeatureViewGeneration.from_dict(generation)
         )
-        gen_hash, conflict = register_generation_wal(self.db_path, spec, strict_window=strict_window)
+        gen_hash, conflict = register_generation_wal(
+            self.db_path,
+            spec,
+            strict_window=strict_window,
+            allow_activated_rewrite=allow_activated_rewrite,
+        )
         return {
             "generation_id": spec.generation_id,
             "view_family": spec.view_family,
@@ -53,12 +60,14 @@ class HubSchemaVaultService:
         view_family: str,
         target_generation_id: str,
         expected_version: int,
+        coexistence_policy: CoexistencePolicy | None = None,
     ) -> ViewActivationReceipt:
         return switch_generation_wal(
             self.db_path,
             view_family=view_family,
             target_generation_id=target_generation_id,
             expected_version=expected_version,
+            coexistence_policy=coexistence_policy,
         )
 
     def rollback_generation(
@@ -66,12 +75,14 @@ class HubSchemaVaultService:
         view_family: str,
         rollback_generation_id: str,
         expected_version: int,
+        coexistence_policy: CoexistencePolicy | None = None,
     ) -> ViewActivationReceipt:
         return switch_generation_wal(
             self.db_path,
             view_family=view_family,
             target_generation_id=rollback_generation_id,
             expected_version=expected_version,
+            coexistence_policy=coexistence_policy,
         )
 
     def get_active_generation(self, view_family: str = "cowork_desk_rank") -> GenerationSummary | None:

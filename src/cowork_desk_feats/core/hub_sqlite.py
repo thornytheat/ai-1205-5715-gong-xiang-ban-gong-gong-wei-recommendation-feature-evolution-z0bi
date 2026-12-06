@@ -34,6 +34,13 @@ class ReasonCode:
     STALE_CACHE_INVALIDATED = "STALE_CACHE_INVALIDATED"
     BATCH_INVARIANCE_VERIFIED = "BATCH_INVARIANCE_VERIFIED"
     GENERATION_RECONCILED = "GENERATION_RECONCILED"
+    # Multi-family coexistence lifecycle verdicts
+    GENERATION_COEXISTING = "GENERATION_COEXISTING"
+    CACHE_COEXISTENCE_RETAINED = "CACHE_COEXISTENCE_RETAINED"
+    CACHE_DRAINED = "CACHE_DRAINED"
+    ACTIVATED_GENERATION_IMMUTABLE = "ACTIVATED_GENERATION_IMMUTABLE"
+    LATE_BATCH_REJECTED = "LATE_BATCH_REJECTED"
+    IDEMPOTENT_REPLAY = "IDEMPOTENT_REPLAY"
 
 
 class CoworkFeatureError(RuntimeError):
@@ -77,6 +84,13 @@ class LeakageGuardError(CoworkFeatureError):
 
     def __init__(self, message: str, reason_code: str = ReasonCode.FUTURE_BOOKING_LEAKAGE) -> None:
         super().__init__(message, reason_code)
+
+
+class ActivatedGenerationImmutableError(CoworkFeatureError):
+    """Raised when attempting to rewrite a generation that has already been activated."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, ReasonCode.ACTIVATED_GENERATION_IMMUTABLE)
 
 
 def utc_now_iso() -> str:
@@ -166,6 +180,12 @@ def load_policy(policy_path: str | Path | None = None) -> dict[str, Any]:
             "batch_parity_tol": 1e-6,
             "embedding_dim": 6,
         },
+        "cache_coexistence": {
+            "retention_seconds": 0,
+            "in_flight_grace_seconds": 0,
+            "default_pin_ttl_seconds": 30,
+            "max_coexisting_generations": 2,
+        },
     }
     candidate = Path(policy_path) if policy_path else Path(
         os.environ.get("COWORK_POLICY_PATH", "configs/cowork_feature_policy.json")
@@ -220,6 +240,19 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             PRIMARY KEY (stage_name, cache_key)
         );
 
+        CREATE TABLE IF NOT EXISTS stage_cache_coexistence (
+            stage_name TEXT NOT NULL,
+            cache_key TEXT NOT NULL,
+            view_family TEXT,
+            generation_id TEXT NOT NULL,
+            generation_hash TEXT NOT NULL,
+            phase TEXT NOT NULL,
+            last_read_at TEXT,
+            pinned_until TEXT,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (stage_name, cache_key)
+        );
+
         CREATE TABLE IF NOT EXISTS audit_receipts (
             receipt_id TEXT PRIMARY KEY,
             event_type TEXT NOT NULL,
@@ -230,6 +263,17 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             affected_stages_json TEXT NOT NULL,
             details_json TEXT NOT NULL,
             created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS view_switch_history (
+            view_family TEXT NOT NULL,
+            to_version INTEGER NOT NULL,
+            from_generation_id TEXT,
+            to_generation_id TEXT NOT NULL,
+            to_generation_hash TEXT NOT NULL,
+            reason_code TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (view_family, to_version)
         );
         """
     )

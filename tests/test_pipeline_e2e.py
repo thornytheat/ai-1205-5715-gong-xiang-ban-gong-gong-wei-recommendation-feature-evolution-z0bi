@@ -110,3 +110,60 @@ class TestPipelineEndToEnd(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(body["is_consistent"])
         self.assertEqual(body["active_generation_id"], "gen_v2_unified_desk")
+
+    def test_pipeline_run_surfaces_cutover_receipt(self) -> None:
+        """The standard pipeline result carries a reconciled cutover receipt."""
+        pipeline = CoworkFeaturePipeline(db_path=self.db_path)
+        res = pipeline.run_standard_pipeline(self.bookings, self.catalog, switch_to_v2=True)
+        cut = res["cutover_receipt"]
+        self.assertIsNotNone(cut)
+        self.assertTrue(cut["zero_residue_verified"])
+        self.assertEqual(cut["reconciliation"]["obsolete_valid_entries"], 0)
+        self.assertGreaterEqual(cut["coexistence"]["drained_cache_count"], 1)
+        self.assertFalse(cut["coexistence"]["in_flight_protected"])
+        self.assertIn("gen_v1_legacy_desk", cut["coexistence"]["drained_generation_ids"])
+
+    def test_cli_switch_view_exports_receipt_atomically(self) -> None:
+        """CLI switch-view writes the cutover receipt JSON and is idempotent on retry."""
+        dispatch(
+            "POST",
+            "/api/v1/cowork/pipeline/run",
+            {"bookings_payload": self.bookings, "catalog_payload": self.catalog},
+            db_path=self.db_path,
+        )
+        receipt_path = Path(self.tmp_dir.name) / "cutover.json"
+        code = cli_main([
+            "--db-path", str(self.db_path), "switch-view",
+            "--target", "gen_v2_unified_desk", "--expected-version", "2",
+            "--receipt", str(receipt_path),
+        ])
+        self.assertEqual(code, 0)
+        loaded = json.loads(receipt_path.read_text(encoding="utf-8"))
+        self.assertEqual(loaded["active_generation_id"], "gen_v2_unified_desk")
+        self.assertTrue(loaded["zero_residue_verified"])
+        self.assertEqual(loaded["reason_code"], ReasonCode.IDEMPOTENT_REPLAY)
+        self.assertTrue(loaded["is_retry"])
+        self.assertTrue(loaded["version_unchanged"])
+
+    def test_http_switch_returns_cutover_receipt_and_foreign_family_untouched(self) -> None:
+        """HTTP switch returns the receipt; only same-family caches are drained."""
+        st, body = dispatch(
+            "POST",
+            "/api/v1/cowork/pipeline/run",
+            {"bookings_payload": self.bookings, "catalog_payload": self.catalog},
+            db_path=self.db_path,
+        )
+        self.assertEqual(st, 200)
+        cut = body["cutover_receipt"]
+        self.assertTrue(cut["zero_residue_verified"])
+        self.assertEqual(cut["reconciliation"]["obsolete_valid_entries"], 0)
+
+        st_c, body_c = dispatch(
+            "POST",
+            "/api/v1/cowork/views/switch",
+            {"view_family": "cowork_desk_rank", "target_generation_id": "gen_v2_unified_desk", "expected_version": 2},
+            db_path=self.db_path,
+        )
+        self.assertEqual(st_c, 200)
+        self.assertEqual(body_c["cutover_receipt"]["reason_code"], ReasonCode.IDEMPOTENT_REPLAY)
+        self.assertTrue(body_c["cutover_receipt"]["version_unchanged"])

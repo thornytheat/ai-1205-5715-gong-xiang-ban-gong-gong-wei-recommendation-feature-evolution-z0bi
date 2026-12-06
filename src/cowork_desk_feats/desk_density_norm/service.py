@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Iterable
 
+from cowork_desk_feats.core.cache_coexistence import mark_cache_read
 from cowork_desk_feats.core.hub_sqlite import canonical_hash, connect_wal
 from cowork_desk_feats.desk_density_norm.contracts import (
     DensityNormReport,
@@ -70,12 +71,14 @@ class DeskDensityNormService:
             if mem_entry is not None and mem_entry[0] == gen_hash:
                 stats = mem_entry[1]
                 cache_hit = True
+                mark_cache_read(self.db_path, stage_name="desk_density_norm", cache_key=cache_key)
             else:
                 stats = load_cached_scaler_stats(self.db_path, cache_key, gen_hash)
                 if stats is not None:
                     self._memory_cache[cache_key] = (gen_hash, stats)
                     cache_hit = True
 
+        write_rejected = False
         if stats is None:
             stats = fit_welford_by_metric(
                 parsed,
@@ -83,8 +86,7 @@ class DeskDensityNormService:
                 zero_var_threshold=self.zero_var_threshold,
             )
             if use_cache:
-                self._memory_cache[cache_key] = (gen_hash, stats)
-                save_cached_scaler_stats(
+                stored = save_cached_scaler_stats(
                     self.db_path,
                     cache_key=cache_key,
                     generation_id=gen_id,
@@ -92,6 +94,10 @@ class DeskDensityNormService:
                     config_hash=config_hash,
                     stats_by_metric=stats,
                 )
+                if stored:
+                    self._memory_cache[cache_key] = (gen_hash, stats)
+                else:
+                    write_rejected = True
 
         normalized = normalize_with_stats(parsed, stats, generation_id=gen_id)
         collapsed = tuple(name for name, st in stats.items() if st.is_zero_variance)
@@ -103,9 +109,14 @@ class DeskDensityNormService:
             stats_by_metric=stats,
             normalized_rows=tuple(normalized),
             collapsed_metrics=collapsed,
+            cache_write_rejected=write_rejected,
         )
 
-    def invalidate_cache(self, active_generation_hash: str | None = None) -> int:
+    def invalidate_cache(
+        self,
+        active_generation_hash: str | None = None,
+        view_family: str | None = None,
+    ) -> int:
         if active_generation_hash is None:
             self._memory_cache.clear()
         else:
@@ -114,7 +125,11 @@ class DeskDensityNormService:
             ]
             for k in stale_keys:
                 del self._memory_cache[k]
-        return invalidate_density_caches(self.db_path, active_generation_hash=active_generation_hash)
+        return invalidate_density_caches(
+            self.db_path,
+            active_generation_hash=active_generation_hash,
+            view_family=view_family,
+        )
 
     def get_cache_entries(self) -> list[dict[str, Any]]:
         with connect_wal(self.db_path) as conn:

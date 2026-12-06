@@ -41,10 +41,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_deg.add_argument("--catalog", default=str(_default_sample_path("campus_amenities_catalog.json")))
     p_deg.add_argument("--degraded", default=str(_default_sample_path("degraded_cowork_edge_cases.json")))
 
-    p_switch = sub.add_parser("switch-view", help="Switch active view generation with WAL optimistic lock")
+    p_switch = sub.add_parser(
+        "switch-view",
+        help="Switch active view generation and emit a reconciled cutover receipt",
+    )
     p_switch.add_argument("--family", default="cowork_desk_rank")
     p_switch.add_argument("--target", required=True)
     p_switch.add_argument("--expected-version", type=int, required=True)
+    p_switch.add_argument(
+        "--receipt",
+        default=None,
+        help="Optional path to atomically export the cutover receipt JSON",
+    )
 
     p_reconcile = sub.add_parser("audit-reconcile", help="Reconcile downstream caches against active view")
     p_reconcile.add_argument("--family", default="cowork_desk_rank")
@@ -76,6 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 view_family=args.family,
                 target_generation_id=args.target,
                 expected_version=args.expected_version,
+                receipt_path=args.receipt,
             )
         elif args.command == "audit-reconcile":
             report = pipeline.audit.reconcile_generation(

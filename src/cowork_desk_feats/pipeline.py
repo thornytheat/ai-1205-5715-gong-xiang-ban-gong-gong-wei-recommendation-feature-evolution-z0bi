@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from cowork_desk_feats.amenity_psi_detector import AmenityPSIDetectorService
 from cowork_desk_feats.booking_oof_shield import BookingEventRecord, BookingOOFShieldService
+from cowork_desk_feats.core.cache_coexistence import CoexistencePolicy
 from cowork_desk_feats.core.hub_sqlite import (
     CoworkFeatureError,
     ReasonCode,
@@ -20,6 +22,11 @@ from cowork_desk_feats.cowork_vector_assembler import (
 )
 from cowork_desk_feats.desk_density_norm import DeskDensityNormService, OccupancyObservation
 from cowork_desk_feats.desk_feat_audit import DeskFeatAuditService
+from cowork_desk_feats.desk_feat_audit.cutover_receipt import (
+    build_cutover_receipt,
+    export_cutover_receipt_atomic,
+    persist_cutover_receipt,
+)
 from cowork_desk_feats.hub_schema_vault import FeatureViewGeneration, HubSchemaVaultService
 from cowork_desk_feats.new_park_fallback import CampusAmenityProfile, NewParkFallbackService
 
@@ -37,6 +44,7 @@ class CoworkFeaturePipeline:
         cold_cfg = self.policy.get("cold_start", {})
         vec_cfg = self.policy.get("vector_assembler", {})
         seed = int(self.policy.get("seed", 5715))
+        self.coexistence_policy = CoexistencePolicy.from_policy(self.policy)
 
         self.schema_vault = HubSchemaVaultService(self.db_path)
         self.density_norm = DeskDensityNormService(
@@ -76,16 +84,63 @@ class CoworkFeaturePipeline:
         view_family: str,
         target_generation_id: str,
         expected_version: int,
+        expected_active_generation_id: str | None = None,
+        receipt_path: str | Path | None = None,
+        coexist_retention_seconds: float | None = None,
+        coexist_in_flight_grace_seconds: float | None = None,
     ) -> dict[str, Any]:
-        """Switch active view generation and propagate invalidation across downstream stages."""
+        """Switch active view generation, adjudicate coexistence, and emit a cutover receipt.
+
+        The schema-vault switch already adjudicates same-family coexistence, so the fan-out
+        here is family-scoped: it drains stale same-family entries but never relabels the
+        valid caches of another view family.
+        """
+        policy = self.coexistence_policy
+        if coexist_retention_seconds is not None or coexist_in_flight_grace_seconds is not None:
+            policy = replace(
+                policy,
+                retention_seconds=(
+                    policy.retention_seconds
+                    if coexist_retention_seconds is None
+                    else coexist_retention_seconds
+                ),
+                in_flight_grace_seconds=(
+                    policy.in_flight_grace_seconds
+                    if coexist_in_flight_grace_seconds is None
+                    else coexist_in_flight_grace_seconds
+                ),
+            )
         receipt = self.schema_vault.switch_generation(
             view_family=view_family,
             target_generation_id=target_generation_id,
             expected_version=expected_version,
+            coexistence_policy=policy,
         )
-        inv_density = self.density_norm.invalidate_cache(receipt.generation_hash)
-        inv_fallback = self.park_fallback.invalidate_cache(receipt.generation_hash)
-        inv_assembler = self.vector_assembler.invalidate_cache(receipt.generation_hash)
+        inv_density = self.density_norm.invalidate_cache(
+            receipt.generation_hash, view_family=view_family
+        )
+        inv_fallback = self.park_fallback.invalidate_cache(
+            receipt.generation_hash, view_family=view_family
+        )
+        inv_assembler = self.vector_assembler.invalidate_cache(
+            receipt.generation_hash, view_family=view_family
+        )
+
+        is_retry = receipt.reason_code == ReasonCode.IDEMPOTENT_REPLAY
+        if expected_active_generation_id is not None:
+            is_retry = is_retry and receipt.previous_generation_id == expected_active_generation_id
+        cutover = build_cutover_receipt(
+            self.db_path,
+            view_family=view_family,
+            activation=receipt,
+            policy=policy,
+            expected_version=expected_version,
+            is_retry=is_retry,
+        )
+        audit_receipt_id = persist_cutover_receipt(self.db_path, cutover)
+        cutover = replace(cutover, audit_receipt_id=audit_receipt_id)
+        if receipt_path is not None:
+            export_cutover_receipt_atomic(receipt_path, cutover)
 
         affected = ("desk_density_norm", "new_park_fallback", "cowork_vector_assembler")
         audit_entry = self.audit.record_event(
@@ -98,17 +153,22 @@ class CoworkFeaturePipeline:
             details={
                 "previous_generation_id": receipt.previous_generation_id,
                 "optimistic_ver": receipt.optimistic_ver,
+                "activation_reason_code": receipt.reason_code,
                 "invalidated_in_tx": receipt.invalidated_cache_count,
+                "retained_in_tx": receipt.retained_cache_count,
+                "foreign_untouched_count": receipt.foreign_untouched_count,
                 "invalidated_followups": {
                     "desk_density_norm": inv_density,
                     "new_park_fallback": inv_fallback,
                     "cowork_vector_assembler": inv_assembler,
                 },
+                "cutover_receipt_id": cutover.receipt_id,
             },
         )
         reconciliation = self.audit.reconcile_generation(view_family=view_family)
         return {
             "activation_receipt": receipt.to_dict(),
+            "cutover_receipt": cutover.to_dict(),
             "audit_receipt": audit_entry.to_dict(),
             "reconciliation": reconciliation.to_dict(),
         }
@@ -118,6 +178,7 @@ class CoworkFeaturePipeline:
         bookings_payload: dict[str, Any],
         catalog_payload: dict[str, Any],
         switch_to_v2: bool = True,
+        receipt_path: str | Path | None = None,
     ) -> dict[str, Any]:
         """Execute full coworking cross-gen bridge, OOF shield, PSI, cold-park, and vector pack."""
         gen_v1 = FeatureViewGeneration.from_dict(bookings_payload["view_generation_v1"])
@@ -160,6 +221,8 @@ class CoworkFeaturePipeline:
                 view_family=view_family,
                 target_generation_id=gen_v2.generation_id,
                 expected_version=active.optimistic_ver,
+                expected_active_generation_id=active.generation_id,
+                receipt_path=receipt_path,
             )
             active = self.schema_vault.get_active_generation(view_family)
             assert active is not None
@@ -263,6 +326,7 @@ class CoworkFeaturePipeline:
         return {
             "active_generation": active.to_dict(),
             "view_switch": switch_result,
+            "cutover_receipt": (switch_result or {}).get("cutover_receipt"),
             "bridged_count": len(bridged_records),
             "density_norm": {
                 "cache_hit": density_report.cache_hit,
@@ -414,6 +478,7 @@ class CoworkFeaturePipeline:
             "guard_44_ood_guard": ood_decision.to_dict(),
             "guard_53_batch_invariance": parity.to_dict(),
             "guard_54_cache_propagation": switch_report["reconciliation"],
+            "guard_55_cutover_receipt": switch_report["cutover_receipt"],
         }
 
 

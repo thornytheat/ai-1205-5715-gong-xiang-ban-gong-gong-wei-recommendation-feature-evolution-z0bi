@@ -50,4 +50,70 @@ $$d_{\text{OOD}}(x) = \sqrt{\frac{1}{D} \sum_{d=1}^{D} z_d^2}$$
 ## 3. 随机种子与原因码表
 
 - 默认随机种子：`COWORK_SEED=5715`（全部哈希分组与标签投影均确定性计算，不依赖全局 `random` 状态）。
-- 主要原因码：`OK`、`EFFECTIVE_WINDOW_OVERLAP`、`STALE_VERSION_CONFLICT`、`SCHEMA_CYCLE_DETECTED`、`BRIDGE_SLOT_MISSING`、`ZERO_VARIANCE_COLLAPSED`、`FUTURE_BOOKING_LEAKAGE`、`TEST_SPLIT_CONTAMINATION`、`EMPTY_SLICE`、`ALL_NEGATIVE_BUCKET`、`OOD_CAMPUS_REJECTED`、`COLD_PARK_BRIDGED`、`WARM_PARK_DIRECT`、`STALE_CACHE_INVALIDATED`、`BATCH_INVARIANCE_VERIFIED`、`GENERATION_RECONCILED`。
+- 主要原因码：`OK`、`EFFECTIVE_WINDOW_OVERLAP`、`STALE_VERSION_CONFLICT`、`SCHEMA_CYCLE_DETECTED`、`BRIDGE_SLOT_MISSING`、`ZERO_VARIANCE_COLLAPSED`、`FUTURE_BOOKING_LEAKAGE`、`TEST_SPLIT_CONTAMINATION`、`EMPTY_SLICE`、`ALL_NEGATIVE_BUCKET`、`OOD_CAMPUS_REJECTED`、`COLD_PARK_BRIDGED`、`WARM_PARK_DIRECT`、`STALE_CACHE_INVALIDATED`、`BATCH_INVARIANCE_VERIFIED`、`GENERATION_RECONCILED`、`GENERATION_COEXISTING`、`CACHE_COEXISTENCE_RETAINED`、`CACHE_DRAINED`、`ACTIVATED_GENERATION_IMMUTABLE`、`LATE_BATCH_REJECTED`、`IDEMPOTENT_REPLAY`。
+
+## 4. 多族并发与多世代缓存共存生命周期
+
+切版入口（`switch_view_and_propagate` / `POST /api/v1/cowork/views/switch`）在完成 WAL 乐观锁指针切换后，由系统对"共存范围"作单点裁定，并输出一份带对账结果的切版回执（cutover receipt）。
+
+### 4.1 命名与边界
+
+- **视图族（view family）**：逻辑上独立演进的一组世代（如 `cowork_desk_rank` 与 `cowork_suite_rank`）。缓存条目通过写路径登记 `stage_cache_coexistence` 的 `view_family`，回退时按其 `generation_id` 在 `feature_view_generations` 反查归属。
+- 裁定与失效**只作用于当前切换族**；他族的 `valid` 缓存既不被误标 `stale`，也不被作废。
+
+### 4.2 共存裁定规则（按优先级）
+
+令 $A$ 为切换后的激活世代，$P$ 为 `cache_coexistence` 策略：
+
+1. 归属他族的条目：跳过，计入 `foreign_untouched_count`。
+2. `generation_hash == active_hash` 的条目：置 `valid` 并登记 `phase=active`。
+3. 同族非激活旧代条目，若同 hash 已被记 `stale`：删除其租约记录后计入 drained。
+4. 其余同族旧代 `valid` 条目保留当且仅当：
+   - 落在共存上限内（该族按 `schema_version DESC` 取最近 $P.\text{max\_coexisting\_generations}-1$ 个非激活世代）；
+   - 且满足以下之一：存在显式/有效 in-flight 租约（`pinned_until >= now`）、`last_read_at` 落在读宽限窗 $P.\text{in\_flight\_grace\_seconds}$ 内（该窗 $>0$ 才生效）、写入时间落在保留窗 $P.\text{retention\_seconds}$ 内（该窗 $>0$ 才生效）。
+   
+   显式 pin 是唯一允许突破共存上限的通道（租约本身限时）。否则一律 drain 为 `stale` 并删除租约记录。
+
+保留条目记为 `phase=in_flight`（存在租约）或 `draining`（仅靠保留窗）。`retention_seconds=0` 且 `in_flight_grace_seconds=0` 时退化为"立即全量退场"，即零旧代残留。
+
+### 4.3 在途读取与延迟退场
+
+- in-flight 租约：`pin_cache_entry(stage, cache_key, ttl)` 将 `pinned_until` 设为 `now + ttl`；切版保留该条目，在途请求在租约内仍可命中旧代。
+- 租约到期后由 `sweep_expired_coexistence(view_family, policy, now)` 统一 drain；对账中"旧代仍 valid 但已非可接纳租约"的条目计为 `obsolete_valid_entries`。
+
+### 4.4 不可变指纹与晚到批
+
+- 已激活世代（出现在 `active_view_pointer` 或 `view_switch_history`）不得原地改写：同 `generation_id` 携带不同内容重注册抛出 `ACTIVATED_GENERATION_IMMUTABLE`，须落新 `generation_id`。
+- 晚到旧批写入：若 `generation_id` 可归属某族且其 hash 非该族当前激活 hash，写路径拒绝并返回 `LATE_BATCH_REJECTED`，不置 `valid`、不复活已 drain 缓存（`DensityNormReport.cache_write_rejected=True`）。
+
+### 4.5 幂等重试
+
+- 目标已是激活世代且 `expected_version == current`（重试或重复投递）：不新增版本号，返回 `IDEMPOTENT_REPLAY`，`optimistic_ver` 保持不变。
+- 目标已是激活世代且 `expected_version == current - 1`：视为写已落地的重试，同样不新增版本。
+- `view_switch_history` 以 `(view_family, to_version)` 主键保证版本号唯一，重试不新增版本。
+
+### 4.6 切版回执字段
+
+| 字段 | 含义 |
+| --- | --- |
+| `zero_residue_verified` | `obsolete_valid_entries == 0` 且无晚到复活条目 |
+| `coexistence.retained_cache_count` / `drained_cache_count` | 保留 / 退场的同族缓存条目数 |
+| `coexistence.retained_generation_ids` / `drained_generation_ids` | 保留 / 退场的世代集合 |
+| `coexistence.in_flight_protected` | 本次切版是否保护了在途旧代条目 |
+| `coexistence.foreign_untouched_count` | 观察到他族缓存并保持不动的条目数 |
+| `is_retry` / `version_unchanged` | 是否幂等重试 / 版本号是否未变 |
+| `activated_generation_immutable` | 激活世代指纹未被改写 |
+| `late_batch_rejections` | 发现的晚到旧批复活条目（应为空） |
+| `reconciliation` | 族域内 `obsolete_valid_entries`、`coexisting_valid_entries` 与逐阶段对账 |
+| `policy` | 本次裁定的共存策略快照 |
+
+### 4.7 共存策略配置
+
+`configs/cowork_feature_policy.json` 的 `cache_coexistence`：
+
+- `retention_seconds`（默认 `0`）：新写入旧代缓存的延迟退场窗；`0` 表示切版即 drain。
+- `in_flight_grace_seconds`（默认 `0`）：按 `last_read_at` 自动保护的在途读宽限；`0` 表示不按读时间保留。
+- `default_pin_ttl_seconds`（默认 `30`）：显式 pin 的默认租约。
+- `max_coexisting_generations`（默认 `2`）：含激活世代在内允许 coexist 的世代数上限。
+
+`switch_view_and_propagate` 与 `POST /views/switch` 还接受 `coexist_retention_seconds` / `coexist_in_flight_grace_seconds` 覆盖单次切版策略。

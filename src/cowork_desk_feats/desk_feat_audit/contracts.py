@@ -42,6 +42,7 @@ class StageCacheAuditStatus:
     valid_current_count: int
     valid_obsolete_count: int
     stale_count: int
+    valid_coexisting_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -59,6 +60,7 @@ class GenerationReconciliationReport:
     obsolete_valid_entries: int
     total_audit_events: int
     stage_statuses: tuple[StageCacheAuditStatus, ...] = field(default_factory=tuple)
+    coexisting_valid_entries: int = 0
     reason_code: str = "GENERATION_RECONCILED"
 
     def to_dict(self) -> dict[str, Any]:
@@ -71,5 +73,6 @@ class GenerationReconciliationReport:
             "obsolete_valid_entries": self.obsolete_valid_entries,
             "total_audit_events": self.total_audit_events,
             "stage_statuses": [s.to_dict() for s in self.stage_statuses],
+            "coexisting_valid_entries": self.coexisting_valid_entries,
             "reason_code": self.reason_code,
         }

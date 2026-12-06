@@ -9,7 +9,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from cowork_desk_feats.core.cache_coexistence import (
+    CoexistencePolicy,
+    plan_family_coexistence,
+)
 from cowork_desk_feats.core.hub_sqlite import (
+    ActivatedGenerationImmutableError,
     CODE_VERSION,
     CycleDependencyError,
     ReasonCode,
@@ -146,8 +151,14 @@ def register_generation_wal(
     db_path: str | Path | None,
     generation: FeatureViewGeneration,
     strict_window: bool = True,
+    allow_activated_rewrite: bool = False,
 ) -> tuple[str, WindowConflictReport]:
-    """Register or update a feature-view generation with cycle and half-open window guards."""
+    """Register or update a feature-view generation with cycle and half-open window guards.
+
+    An already-activated generation is immutable: re-registering it with a different
+    spec would change ``generation_hash`` in place and split the old/new fingerprints,
+    so the write is rejected unless an explicit migration path opts in.
+    """
     gen_hash = compute_generation_hash(generation)
     with connect_wal(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -160,6 +171,41 @@ def register_generation_wal(
             if conflict.has_conflict and strict_window:
                 raise WindowOverlapError(
                     f"Generation {generation.generation_id} overlaps with {conflict.existing_generation_id}"
+                )
+
+            existing = conn.execute(
+                """
+                SELECT generation_hash, status
+                FROM feature_view_generations
+                WHERE view_family = ? AND generation_id = ?
+                """,
+                (generation.view_family, generation.generation_id),
+            ).fetchone()
+            activated = conn.execute(
+                """
+                SELECT 1 FROM view_switch_history
+                WHERE view_family = ? AND to_generation_id = ?
+                UNION ALL
+                SELECT 1 FROM active_view_pointer
+                WHERE view_family = ? AND active_generation_id = ?
+                LIMIT 1
+                """,
+                (
+                    generation.view_family,
+                    generation.generation_id,
+                    generation.view_family,
+                    generation.generation_id,
+                ),
+            ).fetchone()
+            if (
+                not allow_activated_rewrite
+                and existing is not None
+                and (existing["status"] == "active" or activated is not None)
+                and str(existing["generation_hash"]) != gen_hash
+            ):
+                raise ActivatedGenerationImmutableError(
+                    f"Generation {generation.generation_id} is already activated; "
+                    "register a fresh generation id instead of rewriting its fingerprint"
                 )
 
             conn.execute(
@@ -200,9 +246,19 @@ def switch_generation_wal(
     view_family: str,
     target_generation_id: str,
     expected_version: int,
+    coexistence_policy: CoexistencePolicy | None = None,
 ) -> ViewActivationReceipt:
-    """Switch active generation using SQLite WAL optimistic locking and invalidate stale caches."""
+    """Switch active generation using SQLite WAL optimistic locking and adjudicate cache coexistence.
+
+    Family-scoped failure isolation: only stage caches owned by ``view_family`` are ever
+    relabelled or drained here. The system decides, per cutover, which same-family old
+    generations may stay valid (bounded by the coexistence cap plus in-flight leases) and
+    drains the rest. Retrying the same switch is idempotent and never bumps the version.
+    """
+    from cowork_desk_feats.core.hub_sqlite import ReasonCode as _ReasonCode
+
     now = utc_now_iso()
+    policy = coexistence_policy or CoexistencePolicy()
     with connect_wal(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -216,10 +272,11 @@ def switch_generation_wal(
             ).fetchone()
             if gen_row is None:
                 raise SchemaBridgeError(f"Unknown generation {target_generation_id} for {view_family}")
+            target_hash = str(gen_row["generation_hash"])
 
             ptr_row = conn.execute(
                 """
-                SELECT active_generation_id, optimistic_ver
+                SELECT active_generation_id, generation_hash, optimistic_ver
                 FROM active_view_pointer
                 WHERE view_family = ?
                 """,
@@ -239,14 +296,78 @@ def switch_generation_wal(
                         view_family, active_generation_id, generation_hash, optimistic_ver, updated_at
                     ) VALUES (?, ?, ?, ?, ?)
                     """,
-                    (view_family, target_generation_id, gen_row["generation_hash"], new_ver, now),
+                    (view_family, target_generation_id, target_hash, new_ver, now),
                 )
+                reason = ReasonCode.OK
             else:
                 previous_gen = str(ptr_row["active_generation_id"])
                 current_ver = int(ptr_row["optimistic_ver"])
+                current_hash = str(ptr_row["generation_hash"])
+                is_same_target = previous_gen == target_generation_id and current_hash == target_hash
                 if current_ver != expected_version:
+                    # Idempotent replay: retrying a switch whose write already landed with
+                    # exactly this version and target must not bump the version again.
+                    if (
+                        current_ver == expected_version + 1
+                        and is_same_target
+                    ):
+                        plan = plan_family_coexistence(
+                            conn,
+                            view_family=view_family,
+                            active_generation_id=target_generation_id,
+                            active_generation_hash=target_hash,
+                            now=now,
+                            policy=policy,
+                            apply=True,
+                        )
+                        conn.execute("COMMIT")
+                        return ViewActivationReceipt(
+                            view_family=view_family,
+                            active_generation_id=target_generation_id,
+                            previous_generation_id=previous_gen,
+                            generation_hash=target_hash,
+                            optimistic_ver=current_ver,
+                            invalidated_cache_count=plan.drained_cache_count,
+                            reason_code=_ReasonCode.IDEMPOTENT_REPLAY,
+                            updated_at=now,
+                            retained_cache_count=plan.retained_cache_count,
+                            foreign_untouched_count=plan.foreign_untouched_count,
+                            coexisting_generations=plan.coexisting_generations,
+                            retained_generation_ids=plan.retained_generation_ids,
+                            drained_generation_ids=plan.drained_generation_ids,
+                            capped_out_generation_ids=plan.capped_out_generation_ids,
+                        )
                     raise StaleGenerationError(
                         f"Stale optimistic_ver={expected_version}; current is {current_ver}"
+                    )
+                if is_same_target:
+                    # Re-issuing a switch to the already-active generation is a no-op replay:
+                    # it must not consume a new version number.
+                    plan = plan_family_coexistence(
+                        conn,
+                        view_family=view_family,
+                        active_generation_id=target_generation_id,
+                        active_generation_hash=target_hash,
+                        now=now,
+                        policy=policy,
+                        apply=True,
+                    )
+                    conn.execute("COMMIT")
+                    return ViewActivationReceipt(
+                        view_family=view_family,
+                        active_generation_id=target_generation_id,
+                        previous_generation_id=previous_gen,
+                        generation_hash=target_hash,
+                        optimistic_ver=current_ver,
+                        invalidated_cache_count=plan.drained_cache_count,
+                        reason_code=_ReasonCode.IDEMPOTENT_REPLAY,
+                        updated_at=now,
+                        retained_cache_count=plan.retained_cache_count,
+                        foreign_untouched_count=plan.foreign_untouched_count,
+                        coexisting_generations=plan.coexisting_generations,
+                        retained_generation_ids=plan.retained_generation_ids,
+                        drained_generation_ids=plan.drained_generation_ids,
+                        capped_out_generation_ids=plan.capped_out_generation_ids,
                     )
                 new_ver = current_ver + 1
                 cur = conn.execute(
@@ -257,7 +378,7 @@ def switch_generation_wal(
                     """,
                     (
                         target_generation_id,
-                        gen_row["generation_hash"],
+                        target_hash,
                         new_ver,
                         now,
                         view_family,
@@ -266,16 +387,21 @@ def switch_generation_wal(
                 )
                 if cur.rowcount == 0:
                     raise StaleGenerationError("Concurrent modification conflicted during WAL commit")
+                reason = ReasonCode.OK
 
-            invalidated_cur = conn.execute(
-                """
-                UPDATE stage_cache_entries
-                SET status = 'stale', updated_at = ?
-                WHERE generation_hash != ? AND status = 'valid'
-                """,
-                (now, gen_row["generation_hash"]),
+            # Coexistence scope is adjudicated only across this family's own caches.
+            plan = plan_family_coexistence(
+                conn,
+                view_family=view_family,
+                active_generation_id=target_generation_id,
+                active_generation_hash=target_hash,
+                now=now,
+                policy=policy,
+                apply=True,
             )
-            invalidated_count = int(invalidated_cur.rowcount or 0)
+            # Cache entries without any resolvable owner (legacy rows) are treated as
+            # in-scope only when their generation belongs to this family; unknown rows are
+            # left alone by plan_family_coexistence, so nothing foreign is touched here.
 
             conn.execute(
                 "UPDATE feature_view_generations SET status = 'inactive' WHERE view_family = ? AND generation_id != ?",
@@ -285,17 +411,44 @@ def switch_generation_wal(
                 "UPDATE feature_view_generations SET status = 'active' WHERE view_family = ? AND generation_id = ?",
                 (view_family, target_generation_id),
             )
+            conn.execute(
+                """
+                INSERT INTO view_switch_history (
+                    view_family, to_version, from_generation_id, to_generation_id,
+                    to_generation_hash, reason_code, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(view_family, to_version) DO NOTHING
+                """,
+                (
+                    view_family,
+                    new_ver,
+                    previous_gen,
+                    target_generation_id,
+                    target_hash,
+                    reason,
+                    now,
+                ),
+            )
             conn.execute("COMMIT")
 
+            reason_code = ReasonCode.OK
+            if plan.retained_cache_count > 0:
+                reason_code = _ReasonCode.CACHE_COEXISTENCE_RETAINED
             return ViewActivationReceipt(
                 view_family=view_family,
                 active_generation_id=target_generation_id,
                 previous_generation_id=previous_gen,
-                generation_hash=str(gen_row["generation_hash"]),
+                generation_hash=target_hash,
                 optimistic_ver=new_ver,
-                invalidated_cache_count=invalidated_count,
-                reason_code=ReasonCode.OK,
+                invalidated_cache_count=plan.drained_cache_count,
+                reason_code=reason_code,
                 updated_at=now,
+                retained_cache_count=plan.retained_cache_count,
+                foreign_untouched_count=plan.foreign_untouched_count,
+                coexisting_generations=plan.coexisting_generations,
+                retained_generation_ids=plan.retained_generation_ids,
+                drained_generation_ids=plan.drained_generation_ids,
+                capped_out_generation_ids=plan.capped_out_generation_ids,
             )
         except Exception:
             conn.execute("ROLLBACK")

@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import json
 import math
+import sqlite3
 from decimal import Decimal
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
+from cowork_desk_feats.core.cache_coexistence import (
+    cache_write_allowed,
+    mark_cache_read,
+    record_cache_owner,
+)
 from cowork_desk_feats.core.hub_sqlite import (
     CODE_VERSION,
     ReasonCode,
@@ -221,6 +227,7 @@ def load_cached_scaler_stats(
         return None
     if row["status"] != "valid" or row["generation_hash"] != generation_hash:
         return None
+    mark_cache_read(db_path, stage_name="desk_density_norm", cache_key=cache_key)
     raw_stats = json.loads(row["payload_json"])
     return {k: MetricWelfordStats.from_dict(v) for k, v in raw_stats.items()}
 
@@ -232,7 +239,8 @@ def save_cached_scaler_stats(
     generation_hash: str,
     config_hash: str,
     stats_by_metric: dict[str, MetricWelfordStats],
-) -> None:
+) -> bool:
+    """Persist valid scaler stats; reject late writes for a superseded generation."""
     payload = json.dumps(
         {k: v.to_dict() for k, v in stats_by_metric.items()},
         sort_keys=True,
@@ -242,6 +250,12 @@ def save_cached_scaler_stats(
     with connect_wal(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            allowed, family = cache_write_allowed(
+                conn, generation_id=generation_id, generation_hash=generation_hash
+            )
+            if not allowed:
+                conn.execute("COMMIT")
+                return False
             conn.execute(
                 """
                 INSERT INTO stage_cache_entries (
@@ -258,7 +272,17 @@ def save_cached_scaler_stats(
                 """,
                 (cache_key, generation_id, generation_hash, config_hash, payload, now),
             )
+            record_cache_owner(
+                conn,
+                stage_name="desk_density_norm",
+                cache_key=cache_key,
+                generation_id=generation_id,
+                generation_hash=generation_hash,
+                view_family=family,
+                now=now,
+            )
             conn.execute("COMMIT")
+            return True
         except Exception:
             conn.execute("ROLLBACK")
             raise
@@ -267,34 +291,64 @@ def save_cached_scaler_stats(
 def invalidate_density_caches(
     db_path: str | Path | None,
     active_generation_hash: str | None = None,
+    view_family: str | None = None,
 ) -> int:
-    """Invalidate stale desk_density_norm cache entries in SQLite WAL."""
+    """Invalidate stale desk_density_norm cache entries, isolated to one view family.
+
+    When ``view_family`` is given (or an active family is resolvable), only entries owned
+    by that family are touched, so switching one family never mislabels another family's
+    valid caches. Without a family, the legacy hash-scoped sweep is preserved.
+    """
     now = utc_now_iso()
     with connect_wal(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            if active_generation_hash is None:
-                cur = conn.execute(
-                    """
-                    UPDATE stage_cache_entries
-                    SET status = 'stale', updated_at = ?
-                    WHERE stage_name = 'desk_density_norm' AND status = 'valid'
-                    """,
-                    (now,),
+            family = view_family
+            if family is None and active_generation_hash is not None:
+                family = _resolve_hash_family(conn, active_generation_hash)
+            owner_clause = ""
+            owner_params: tuple[Any, ...] = ()
+            if family is not None:
+                owner_clause = (
+                    " AND (c.view_family = ? OR (c.view_family IS NULL AND g.view_family = ?))"
+                    " AND COALESCE(c.phase, 'active') NOT IN ('in_flight', 'draining')"
                 )
-            else:
-                cur = conn.execute(
-                    """
-                    UPDATE stage_cache_entries
-                    SET status = 'stale', updated_at = ?
-                    WHERE stage_name = 'desk_density_norm'
-                      AND status = 'valid'
-                      AND generation_hash != ?
-                    """,
-                    (now, active_generation_hash),
-                )
+                owner_params = (family, family)
+            cur = conn.execute(
+                f"""
+                UPDATE stage_cache_entries AS e
+                SET status = 'stale', updated_at = ?
+                WHERE e.stage_name = 'desk_density_norm'
+                  AND e.status = 'valid'
+                  {"AND e.generation_hash != ?" if active_generation_hash is not None else ""}
+                  AND EXISTS (
+                      SELECT 1 FROM stage_cache_coexistence c
+                      LEFT JOIN feature_view_generations g ON g.generation_id = e.generation_id
+                      WHERE c.stage_name = e.stage_name AND c.cache_key = e.cache_key
+                      {owner_clause}
+                  )
+                """
+                if family is not None
+                else f"""
+                UPDATE stage_cache_entries
+                SET status = 'stale', updated_at = ?
+                WHERE stage_name = 'desk_density_norm'
+                  AND status = 'valid'
+                  {"AND generation_hash != ?" if active_generation_hash is not None else ""}
+                """,
+                ((now, active_generation_hash) if active_generation_hash is not None else (now,))
+                + (owner_params if family is not None else ()),
+            )
             conn.execute("COMMIT")
             return int(cur.rowcount or 0)
         except Exception:
             conn.execute("ROLLBACK")
             raise
+
+
+def _resolve_hash_family(conn: sqlite3.Connection, generation_hash: str) -> str | None:
+    row = conn.execute(
+        "SELECT view_family FROM feature_view_generations WHERE generation_hash = ? LIMIT 1",
+        (generation_hash,),
+    ).fetchone()
+    return str(row["view_family"]) if row is not None else None

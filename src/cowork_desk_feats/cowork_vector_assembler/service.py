@@ -84,30 +84,60 @@ class CoworkVectorAssemblerService:
             tolerance=self.batch_parity_tol,
         )
 
-    def invalidate_cache(self, active_generation_hash: str | None = None) -> int:
+    def invalidate_cache(
+        self,
+        active_generation_hash: str | None = None,
+        view_family: str | None = None,
+    ) -> int:
         now = utc_now_iso()
         with connect_wal(self.db_path) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                if active_generation_hash is None:
+                family = view_family
+                if family is None and active_generation_hash is not None:
+                    row = conn.execute(
+                        "SELECT view_family FROM feature_view_generations "
+                        "WHERE generation_hash = ? LIMIT 1",
+                        (active_generation_hash,),
+                    ).fetchone()
+                    family = str(row["view_family"]) if row is not None else None
+                owner_clause = ""
+                owner_params: tuple[Any, ...] = ()
+                if family is not None:
+                    owner_clause = (
+                        " AND (c.view_family = ? OR (c.view_family IS NULL AND g.view_family = ?))"
+                        " AND COALESCE(c.phase, 'active') NOT IN ('in_flight', 'draining')"
+                    )
+                    owner_params = (family, family)
+                hash_clause = " AND generation_hash != ?" if active_generation_hash is not None else ""
+                if family is not None:
                     cur = conn.execute(
-                        """
-                        UPDATE stage_cache_entries
+                        f"""
+                        UPDATE stage_cache_entries AS e
                         SET status = 'stale', updated_at = ?
-                        WHERE stage_name = 'cowork_vector_assembler' AND status = 'valid'
+                        WHERE e.stage_name = 'cowork_vector_assembler'
+                          AND e.status = 'valid'
+                          {hash_clause}
+                          AND EXISTS (
+                              SELECT 1 FROM stage_cache_coexistence c
+                              LEFT JOIN feature_view_generations g ON g.generation_id = e.generation_id
+                              WHERE c.stage_name = e.stage_name AND c.cache_key = e.cache_key
+                              {owner_clause}
+                          )
                         """,
-                        (now,),
+                        ((now,) + ((active_generation_hash,) if active_generation_hash is not None else ()))
+                        + owner_params,
                     )
                 else:
                     cur = conn.execute(
-                        """
+                        f"""
                         UPDATE stage_cache_entries
                         SET status = 'stale', updated_at = ?
                         WHERE stage_name = 'cowork_vector_assembler'
                           AND status = 'valid'
-                          AND generation_hash != ?
+                          {hash_clause}
                         """,
-                        (now, active_generation_hash),
+                        (now,) + ((active_generation_hash,) if active_generation_hash is not None else ()),
                     )
                 conn.execute("COMMIT")
                 return int(cur.rowcount or 0)

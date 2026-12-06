@@ -21,5 +21,11 @@
     "max_amenity_seq_len": 8,
     "batch_parity_tol": 1e-6,
     "embedding_dim": 6
+  },
+  "cache_coexistence": {
+    "retention_seconds": 0,
+    "in_flight_grace_seconds": 0,
+    "default_pin_ttl_seconds": 30,
+    "max_coexisting_generations": 2
   }
 }

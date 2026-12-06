@@ -8,6 +8,11 @@ import math
 from pathlib import Path
 from typing import Sequence
 
+from cowork_desk_feats.core.cache_coexistence import (
+    cache_write_allowed,
+    mark_cache_read,
+    record_cache_owner,
+)
 from cowork_desk_feats.core.hub_sqlite import (
     CODE_VERSION,
     ReasonCode,
@@ -155,6 +160,7 @@ def assemble_batch_vectors(
             and cached["status"] == "valid"
             and cached["generation_hash"] == generation_hash
         ):
+            mark_cache_read(db_path, stage_name="cowork_vector_assembler", cache_key=cache_key)
             return AssembledBatchPacket.from_dict(json.loads(cached["payload_json"]), cache_hit=True)
 
     # Dynamic padded sequence length across batch (at least 1, capped at max_amenity_seq_len)
@@ -193,6 +199,12 @@ def assemble_batch_vectors(
         with connect_wal(db_path) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                allowed, family = cache_write_allowed(
+                    conn, generation_id=generation_id, generation_hash=generation_hash
+                )
+                if not allowed:
+                    conn.execute("COMMIT")
+                    return packet
                 conn.execute(
                     """
                     INSERT INTO stage_cache_entries (
@@ -208,6 +220,15 @@ def assemble_batch_vectors(
                         updated_at = excluded.updated_at
                     """,
                     (cache_key, generation_id, generation_hash, config_hash, payload, now),
+                )
+                record_cache_owner(
+                    conn,
+                    stage_name="cowork_vector_assembler",
+                    cache_key=cache_key,
+                    generation_id=generation_id,
+                    generation_hash=generation_hash,
+                    view_family=family,
+                    now=now,
                 )
                 conn.execute("COMMIT")
             except Exception:
@@ -226,8 +247,14 @@ def verify_batch_vs_singleton_invariance(
     embedding_dim: int = 6,
     seed: int = 5715,
     tolerance: float = 1e-6,
+    observed_seq_len: int | None = None,
 ) -> BatchInvarianceCheckResult:
-    """Compare batch=1 inference vectors against mixed-length batched vectors."""
+    """Compare batch=1 inference vectors against mixed-length batched vectors.
+
+    When ``observed_seq_len`` is supplied the batched pass is pinned to that padded length
+    (production already knows the live serving sequence width), so a late batch cannot
+    alter the observed dense shape. Otherwise the natural batch longest-tag width is used.
+    """
     batched = assemble_batch_vectors(
         db_path=db_path,
         rows=rows,
@@ -246,7 +273,11 @@ def verify_batch_vs_singleton_invariance(
             rows=[row],
             generation_id=generation_id,
             generation_hash=generation_hash,
-            max_amenity_seq_len=max_amenity_seq_len,
+            max_amenity_seq_len=(
+                observed_seq_len
+                if observed_seq_len is not None
+                else max_amenity_seq_len
+            ),
             embedding_dim=embedding_dim,
             seed=seed,
             use_cache=False,

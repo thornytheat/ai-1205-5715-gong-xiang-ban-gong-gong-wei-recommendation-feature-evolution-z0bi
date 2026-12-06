@@ -14,6 +14,8 @@
 - `src/cowork_desk_feats/new_park_fallback/`（M5）：成熟园区相似度索引、温度缩放 ECE 校准与 OOD 距离拒识门限。
 - `src/cowork_desk_feats/cowork_vector_assembler/`（M6）：带 `slot_mask` 与 `seq_mask` 的批不变变长设施序列填充与向量打包。
 - `src/cowork_desk_feats/desk_feat_audit/`（M7）：演进事件审计台账、跨模块世代缓存一致性对账与原子快照导出。
+- `src/cowork_desk_feats/core/cache_coexistence.py`：视图族作用域的多世代缓存共存裁定（共存上限、在途租约、延迟退场、晚到旧批拒写）。
+- `src/cowork_desk_feats/desk_feat_audit/cutover_receipt.py`：切版入口交付的切版回执（共存裁定 + 对账 + 零残留校验 + 幂等重试证据）。
 - `src/cowork_desk_feats/pipeline.py`、`cli.py`、`server.py`：跨模块编排流水线、命令行入口与标准库 `ThreadingHTTPServer` HTTP JSON API。
 - `sample_data/`：包含企业团队工位预订流、园区空间设施目录与退化边界测试数据。
 
@@ -32,7 +34,29 @@ PYTHONPATH=src python3 -m cowork_desk_feats.cli demo
 PYTHONPATH=src python3 -m cowork_desk_feats.cli degraded
 ```
 
-### 3. 启动标准库 HTTP API 服务（默认容器端口 `8000`，宿主机映射 `18615`）
+### 3. 切版并导出带对账的切版回执
+
+```bash
+PYTHONPATH=src python3 -m cowork_desk_feats.cli --db-path /tmp/cowork.sqlite switch-view \
+  --family cowork_desk_rank --target gen_v2_unified_desk --expected-version 1 \
+  --receipt /tmp/cutover_receipt.json
+```
+
+回执包含 `coexistence`（保留/退场条目数与世代集合、他族未动计数、在途保护标记）、`reconciliation`（族域内 `obsolete_valid_entries` / `coexisting_valid_entries`）、`zero_residue_verified`、`is_retry` / `version_unchanged` 与 `late_batch_rejections`。详见 [docs/SPEC.md](docs/SPEC.md) 第 4 节。
+
+HTTP 等价入口：
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/v1/cowork/views/switch -d '{
+  "view_family": "cowork_desk_rank",
+  "target_generation_id": "gen_v2_unified_desk",
+  "expected_version": 1
+}'
+curl -s -X POST http://127.0.0.1:8000/api/v1/cowork/cache/coexistence/pin -d '{"stage_name":"desk_density_norm","cache_key":"...","ttl_seconds":30}'
+curl -s -X POST http://127.0.0.1:8000/api/v1/cowork/cache/coexistence/sweep -d '{"view_family":"cowork_desk_rank"}'
+```
+
+### 4. 启动标准库 HTTP API 服务（默认容器端口 `8000`，宿主机映射 `18615`）
 
 ```bash
 PYTHONPATH=src python3 -m cowork_desk_feats.server --host 0.0.0.0 --port 8000
@@ -45,7 +69,7 @@ curl -s http://127.0.0.1:8000/healthz
 curl -s http://127.0.0.1:8000/routes
 ```
 
-### 4. Docker Compose 构建与运行
+### 5. Docker Compose 构建与运行
 
 ```bash
 docker compose up --build -d

@@ -123,9 +123,30 @@ class ViewActivationReceipt:
     invalidated_cache_count: int
     reason_code: str
     updated_at: str
+    retained_cache_count: int = 0
+    foreign_untouched_count: int = 0
+    coexisting_generations: tuple[str, ...] = field(default_factory=tuple)
+    retained_generation_ids: tuple[str, ...] = field(default_factory=tuple)
+    drained_generation_ids: tuple[str, ...] = field(default_factory=tuple)
+    capped_out_generation_ids: tuple[str, ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {
+            "view_family": self.view_family,
+            "active_generation_id": self.active_generation_id,
+            "previous_generation_id": self.previous_generation_id,
+            "generation_hash": self.generation_hash,
+            "optimistic_ver": self.optimistic_ver,
+            "invalidated_cache_count": self.invalidated_cache_count,
+            "reason_code": self.reason_code,
+            "updated_at": self.updated_at,
+            "retained_cache_count": self.retained_cache_count,
+            "foreign_untouched_count": self.foreign_untouched_count,
+            "coexisting_generations": list(self.coexisting_generations),
+            "retained_generation_ids": list(self.retained_generation_ids),
+            "drained_generation_ids": list(self.drained_generation_ids),
+            "capped_out_generation_ids": list(self.capped_out_generation_ids),
+        }
 
 
 @dataclass(frozen=True)

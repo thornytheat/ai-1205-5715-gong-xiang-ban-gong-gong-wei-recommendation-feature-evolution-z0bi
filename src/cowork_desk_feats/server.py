@@ -9,12 +9,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from cowork_desk_feats.core.cache_coexistence import CoexistencePolicy, pin_cache_entry
 from cowork_desk_feats.core.hub_sqlite import (
     CODE_VERSION,
     CoworkFeatureError,
     StaleGenerationError,
     WindowOverlapError,
 )
+from cowork_desk_feats.desk_feat_audit.cutover_receipt import sweep_coexistence
 from cowork_desk_feats.pipeline import CoworkFeaturePipeline
 
 ROUTE_INDEX = [
@@ -23,6 +25,8 @@ ROUTE_INDEX = [
     {"method": "POST", "path": "/api/v1/cowork/views/register", "module": "hub_schema_vault"},
     {"method": "POST", "path": "/api/v1/cowork/views/switch", "module": "hub_schema_vault"},
     {"method": "GET", "path": "/api/v1/cowork/views/active", "module": "hub_schema_vault"},
+    {"method": "POST", "path": "/api/v1/cowork/cache/coexistence/pin", "module": "desk_feat_audit"},
+    {"method": "POST", "path": "/api/v1/cowork/cache/coexistence/sweep", "module": "desk_feat_audit"},
     {"method": "POST", "path": "/api/v1/cowork/density/normalize", "module": "desk_density_norm"},
     {"method": "POST", "path": "/api/v1/cowork/bookings/oof-encode", "module": "booking_oof_shield"},
     {"method": "POST", "path": "/api/v1/cowork/amenities/psi-check", "module": "amenity_psi_detector"},
@@ -68,8 +72,27 @@ def dispatch(
                 view_family=str(body.get("view_family", "cowork_desk_rank")),
                 target_generation_id=str(body["target_generation_id"]),
                 expected_version=int(body["expected_version"]),
+                expected_active_generation_id=body.get("expected_active_generation_id"),
+                receipt_path=body.get("receipt_path"),
+                coexist_retention_seconds=body.get("coexist_retention_seconds"),
+                coexist_in_flight_grace_seconds=body.get("coexist_in_flight_grace_seconds"),
             )
             return 200, res
+
+        if verb == "POST" and path == "/api/v1/cowork/cache/coexistence/pin":
+            pinned = pin_cache_entry(
+                db_path,
+                stage_name=str(body["stage_name"]),
+                cache_key=str(body["cache_key"]),
+                ttl_seconds=float(body.get("ttl_seconds", 30.0)),
+            )
+            return 200, {"pinned": pinned}
+
+        if verb == "POST" and path == "/api/v1/cowork/cache/coexistence/sweep":
+            family = str(body.get("view_family", "cowork_desk_rank"))
+            policy = CoexistencePolicy.from_policy(pipeline.policy)
+            plan = sweep_coexistence(db_path, family, policy, now=body.get("now"))
+            return 200, {"view_family": family, "coexistence": plan}
 
         if verb == "GET" and path == "/api/v1/cowork/views/active":
             family = (query.get("view_family") or ["cowork_desk_rank"])[0]

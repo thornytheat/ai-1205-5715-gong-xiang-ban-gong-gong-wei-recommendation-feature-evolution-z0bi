@@ -7,6 +7,11 @@ import math
 from pathlib import Path
 from typing import Sequence
 
+from cowork_desk_feats.core.cache_coexistence import (
+    cache_write_allowed,
+    mark_cache_read,
+    record_cache_owner,
+)
 from cowork_desk_feats.core.hub_sqlite import (
     CODE_VERSION,
     ReasonCode,
@@ -155,6 +160,7 @@ def build_mature_anchor_index(
                 (cache_key,),
             ).fetchone()
         if row is not None and row["status"] == "valid" and row["generation_hash"] == generation_hash:
+            mark_cache_read(db_path, stage_name="new_park_fallback", cache_key=cache_key)
             return MatureAnchorIndex.from_dict(json.loads(row["payload_json"]), cache_hit=True)
 
     warm = [c for c in campuses if c.warm_bookings >= min_warm_bookings]
@@ -192,6 +198,12 @@ def build_mature_anchor_index(
         with connect_wal(db_path) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                allowed, family = cache_write_allowed(
+                    conn, generation_id=generation_id, generation_hash=generation_hash
+                )
+                if not allowed:
+                    conn.execute("COMMIT")
+                    return index
                 conn.execute(
                     """
                     INSERT INTO stage_cache_entries (
@@ -207,6 +219,15 @@ def build_mature_anchor_index(
                         updated_at = excluded.updated_at
                     """,
                     (cache_key, generation_id, generation_hash, config_hash, payload, now),
+                )
+                record_cache_owner(
+                    conn,
+                    stage_name="new_park_fallback",
+                    cache_key=cache_key,
+                    generation_id=generation_id,
+                    generation_hash=generation_hash,
+                    view_family=family,
+                    now=now,
                 )
                 conn.execute("COMMIT")
             except Exception:
