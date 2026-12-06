@@ -1,0 +1,113 @@
+{
+  "dataset_name": "campus_amenities_catalog",
+  "mature_campuses": [
+    {
+      "park_id": "park_sh_zhangjiang_01",
+      "city": "Shanghai",
+      "cbd_tier": 1.0,
+      "metro_walk_min": 4.5,
+      "total_desks": 480,
+      "warm_bookings": 340,
+      "historical_ctr": 0.245,
+      "hot_desk_occupancy_ratio": 0.77,
+      "phone_booth_density": 0.066,
+      "monitor_4k_ratio": 0.72,
+      "fiber_bandwidth_log_score": 1.06,
+      "private_suite_ratio": 0.38
+    },
+    {
+      "park_id": "park_bj_wangjing_02",
+      "city": "Beijing",
+      "cbd_tier": 1.0,
+      "metro_walk_min": 6.0,
+      "total_desks": 520,
+      "warm_bookings": 295,
+      "historical_ctr": 0.218,
+      "hot_desk_occupancy_ratio": 0.66,
+      "phone_booth_density": 0.044,
+      "monitor_4k_ratio": 0.58,
+      "fiber_bandwidth_log_score": 0.97,
+      "private_suite_ratio": 0.31
+    },
+    {
+      "park_id": "park_sz_nanshan_03",
+      "city": "Shenzhen",
+      "cbd_tier": 1.0,
+      "metro_walk_min": 3.5,
+      "total_desks": 410,
+      "warm_bookings": 410,
+      "historical_ctr": 0.289,
+      "hot_desk_occupancy_ratio": 0.83,
+      "phone_booth_density": 0.078,
+      "monitor_4k_ratio": 0.81,
+      "fiber_bandwidth_log_score": 1.09,
+      "private_suite_ratio": 0.44
+    },
+    {
+      "park_id": "park_hz_future_04",
+      "city": "Hangzhou",
+      "cbd_tier": 2.0,
+      "metro_walk_min": 9.5,
+      "total_desks": 310,
+      "warm_bookings": 148,
+      "historical_ctr": 0.162,
+      "hot_desk_occupancy_ratio": 0.51,
+      "phone_booth_density": 0.033,
+      "monitor_4k_ratio": 0.45,
+      "fiber_bandwidth_log_score": 0.91,
+      "private_suite_ratio": 0.26
+    },
+    {
+      "park_id": "park_cd_high_05",
+      "city": "Chengdu",
+      "cbd_tier": 2.0,
+      "metro_walk_min": 7.0,
+      "total_desks": 360,
+      "warm_bookings": 192,
+      "historical_ctr": 0.194,
+      "hot_desk_occupancy_ratio": 0.70,
+      "phone_booth_density": 0.054,
+      "monitor_4k_ratio": 0.62,
+      "fiber_bandwidth_log_score": 1.02,
+      "private_suite_ratio": 0.35
+    }
+  ],
+  "cold_campuses": [
+    {
+      "park_id": "park_sh_lingang_new",
+      "city": "Shanghai",
+      "cbd_tier": 1.5,
+      "metro_walk_min": 5.2,
+      "total_desks": 290,
+      "warm_bookings": 2,
+      "historical_ctr": 0.0,
+      "hot_desk_occupancy_ratio": 0.74,
+      "phone_booth_density": 0.061,
+      "monitor_4k_ratio": 0.69,
+      "fiber_bandwidth_log_score": 1.05,
+      "private_suite_ratio": 0.36
+    },
+    {
+      "park_id": "park_nj_jiangbei_new",
+      "city": "Nanjing",
+      "cbd_tier": 2.0,
+      "metro_walk_min": 8.0,
+      "total_desks": 240,
+      "warm_bookings": 0,
+      "historical_ctr": 0.0,
+      "hot_desk_occupancy_ratio": 0.56,
+      "phone_booth_density": 0.047,
+      "monitor_4k_ratio": 0.52,
+      "fiber_bandwidth_log_score": 0.98,
+      "private_suite_ratio": 0.29
+    }
+  ],
+  "amenity_baseline_buckets": {
+    "phone_booth_density": [0.18, 0.32, 0.29, 0.14, 0.07],
+    "monitor_4k_ratio": [0.15, 0.25, 0.33, 0.19, 0.08]
+  },
+  "amenity_current_buckets": {
+    "phone_booth_density": [0.12, 0.26, 0.34, 0.19, 0.09],
+    "monitor_4k_ratio": [0.06, 0.14, 0.28, 0.31, 0.21]
+  }
+}

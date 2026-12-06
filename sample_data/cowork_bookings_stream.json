@@ -1,0 +1,54 @@
+{
+  "dataset_name": "cowork_bookings_stream",
+  "cutoff_ts": "2026-11-20T00:00:00Z",
+  "view_generation_v1": {
+    "generation_id": "gen_v1_legacy_desk",
+    "view_family": "cowork_desk_rank",
+    "schema_version": 1,
+    "effective_from": "2026-09-01T00:00:00Z",
+    "effective_until": "2026-11-15T00:00:00Z",
+    "slots": [
+      {"name": "open_desk_ratio_pct", "dtype": "float64", "default_value": 50.0, "unit": "percent"},
+      {"name": "booth_count_per_100", "dtype": "float64", "default_value": 4.0, "unit": "count"},
+      {"name": "fiber_mbps_tier", "dtype": "float64", "default_value": 1000.0, "unit": "mbps"},
+      {"name": "team_repeat_rate", "dtype": "float64", "default_value": 0.25, "unit": "ratio"}
+    ],
+    "bridge_rules": [
+      {"source_slot": "open_desk_ratio_pct", "target_slot": "hot_desk_occupancy_ratio", "transform": "affine", "scale": 0.01, "offset": 0.0},
+      {"source_slot": "booth_count_per_100", "target_slot": "phone_booth_density", "transform": "affine", "scale": 0.01, "offset": 0.0},
+      {"source_slot": "fiber_mbps_tier", "target_slot": "fiber_bandwidth_log_score", "transform": "log1p_scale", "scale": 0.14, "offset": 0.0},
+      {"source_slot": "team_repeat_rate", "target_slot": "team_rebook_affinity", "transform": "affine", "scale": 1.0, "offset": 0.0}
+    ]
+  },
+  "view_generation_v2": {
+    "generation_id": "gen_v2_unified_desk",
+    "view_family": "cowork_desk_rank",
+    "schema_version": 2,
+    "effective_from": "2026-11-15T00:00:00Z",
+    "effective_until": null,
+    "parent_generation_id": "gen_v1_legacy_desk",
+    "slots": [
+      {"name": "hot_desk_occupancy_ratio", "dtype": "float64", "default_value": 0.50, "unit": "ratio"},
+      {"name": "phone_booth_density", "dtype": "float64", "default_value": 0.04, "unit": "per_desk"},
+      {"name": "fiber_bandwidth_log_score", "dtype": "float64", "default_value": 0.96, "unit": "log_unit"},
+      {"name": "team_rebook_affinity", "dtype": "float64", "default_value": 0.25, "unit": "ratio"}
+    ],
+    "bridge_rules": []
+  },
+  "bookings": [
+    {"booking_id": "bk_1001", "team_id": "team_fin_alpha", "park_id": "park_sh_zhangjiang_01", "desk_type": "hot_desk", "seat_count": 12, "event_ts": "2026-11-01T09:15:00Z", "split": "train", "converted": 1, "raw_v1_features": {"open_desk_ratio_pct": 74.0, "booth_count_per_100": 6.5, "fiber_mbps_tier": 2000.0, "team_repeat_rate": 0.62}, "amenity_tags": ["dual_4k_monitor", "phone_booth", "dual_isp_fiber", "standing_desk"]},
+    {"booking_id": "bk_1002", "team_id": "team_fin_alpha", "park_id": "park_sh_zhangjiang_01", "desk_type": "private_suite", "seat_count": 18, "event_ts": "2026-11-04T10:30:00Z", "split": "train", "converted": 1, "raw_v1_features": {"open_desk_ratio_pct": 78.0, "booth_count_per_100": 6.5, "fiber_mbps_tier": 2000.0, "team_repeat_rate": 0.66}, "amenity_tags": ["private_meeting_pod", "dual_isp_fiber", "whiteboard_wall"]},
+    {"booking_id": "bk_1003", "team_id": "team_ai_beta", "park_id": "park_bj_wangjing_02", "desk_type": "hot_desk", "seat_count": 8, "event_ts": "2026-11-05T14:00:00Z", "split": "train", "converted": 0, "raw_v1_features": {"open_desk_ratio_pct": 63.0, "booth_count_per_100": 4.2, "fiber_mbps_tier": 1000.0, "team_repeat_rate": 0.21}, "amenity_tags": ["phone_booth", "coffee_bar"]},
+    {"booking_id": "bk_1004", "team_id": "team_ai_beta", "park_id": "park_bj_wangjing_02", "desk_type": "hot_desk", "seat_count": 10, "event_ts": "2026-11-07T08:45:00Z", "split": "train", "converted": 1, "raw_v1_features": {"open_desk_ratio_pct": 68.0, "booth_count_per_100": 4.4, "fiber_mbps_tier": 1000.0, "team_repeat_rate": 0.35}, "amenity_tags": ["dual_4k_monitor", "phone_booth", "locker_bank"]},
+    {"booking_id": "bk_1005", "team_id": "team_bio_gamma", "park_id": "park_sz_nanshan_03", "desk_type": "private_suite", "seat_count": 24, "event_ts": "2026-11-08T11:20:00Z", "split": "train", "converted": 1, "raw_v1_features": {"open_desk_ratio_pct": 85.0, "booth_count_per_100": 7.8, "fiber_mbps_tier": 2500.0, "team_repeat_rate": 0.74}, "amenity_tags": ["dual_isp_fiber", "private_meeting_pod", "dual_4k_monitor", "av_conferencing", "ergonomic_chair"]},
+    {"booking_id": "bk_1006", "team_id": "team_bio_gamma", "park_id": "park_sz_nanshan_03", "desk_type": "private_suite", "seat_count": 20, "event_ts": "2026-11-10T16:10:00Z", "split": "train", "converted": 0, "raw_v1_features": {"open_desk_ratio_pct": 81.0, "booth_count_per_100": 7.8, "fiber_mbps_tier": 2500.0, "team_repeat_rate": 0.58}, "amenity_tags": ["private_meeting_pod", "ergonomic_chair"]},
+    {"booking_id": "bk_1007", "team_id": "team_saas_delta", "park_id": "park_hz_future_04", "desk_type": "hot_desk", "seat_count": 6, "event_ts": "2026-11-11T09:50:00Z", "split": "train", "converted": 0, "raw_v1_features": {"open_desk_ratio_pct": 49.0, "booth_count_per_100": 3.1, "fiber_mbps_tier": 500.0, "team_repeat_rate": 0.14}, "amenity_tags": ["wifi_6e"]},
+    {"booking_id": "bk_1008", "team_id": "team_saas_delta", "park_id": "park_hz_future_04", "desk_type": "hot_desk", "seat_count": 14, "event_ts": "2026-11-12T13:15:00Z", "split": "train", "converted": 1, "raw_v1_features": {"open_desk_ratio_pct": 54.0, "booth_count_per_100": 3.5, "fiber_mbps_tier": 1000.0, "team_repeat_rate": 0.41}, "amenity_tags": ["phone_booth", "dual_4k_monitor", "wifi_6e"]},
+    {"booking_id": "bk_1009", "team_id": "team_med_epsilon", "park_id": "park_cd_high_05", "desk_type": "private_suite", "seat_count": 16, "event_ts": "2026-11-14T15:05:00Z", "split": "train", "converted": 1, "raw_v1_features": {"open_desk_ratio_pct": 71.0, "booth_count_per_100": 5.4, "fiber_mbps_tier": 1500.0, "team_repeat_rate": 0.53}, "amenity_tags": ["dual_isp_fiber", "whiteboard_wall", "phone_booth"]},
+    {"booking_id": "bk_1010", "team_id": "team_med_epsilon", "park_id": "park_cd_high_05", "desk_type": "hot_desk", "seat_count": 9, "event_ts": "2026-11-16T09:00:00Z", "split": "train", "converted": 0, "raw_v2_features": {"hot_desk_occupancy_ratio": 0.69, "phone_booth_density": 0.054, "fiber_bandwidth_log_score": 1.02, "team_rebook_affinity": 0.48}, "amenity_tags": ["phone_booth", "standing_desk"]},
+    {"booking_id": "bk_1011", "team_id": "team_fin_alpha", "park_id": "park_sh_zhangjiang_01", "desk_type": "hot_desk", "seat_count": 15, "event_ts": "2026-11-17T10:15:00Z", "split": "train", "converted": 1, "raw_v2_features": {"hot_desk_occupancy_ratio": 0.79, "phone_booth_density": 0.068, "fiber_bandwidth_log_score": 1.06, "team_rebook_affinity": 0.69}, "amenity_tags": ["dual_4k_monitor", "dual_isp_fiber", "phone_booth", "av_conferencing"]},
+    {"booking_id": "bk_1012", "team_id": "team_ai_beta", "park_id": "park_bj_wangjing_02", "desk_type": "private_suite", "seat_count": 22, "event_ts": "2026-11-18T11:40:00Z", "split": "train", "converted": 0, "raw_v2_features": {"hot_desk_occupancy_ratio": 0.65, "phone_booth_density": 0.045, "fiber_bandwidth_log_score": 0.97, "team_rebook_affinity": 0.31}, "amenity_tags": ["private_meeting_pod", "coffee_bar"]},
+    {"booking_id": "bk_1013", "team_id": "team_fin_alpha", "park_id": "park_sh_lingang_new", "desk_type": "hot_desk", "seat_count": 14, "event_ts": "2026-11-21T09:30:00Z", "split": "valid", "converted": 1, "raw_v2_features": {"hot_desk_occupancy_ratio": 0.32, "phone_booth_density": 0.061, "fiber_bandwidth_log_score": 1.05, "team_rebook_affinity": 0.64}, "amenity_tags": ["dual_4k_monitor", "phone_booth", "dual_isp_fiber"]},
+    {"booking_id": "bk_1014", "team_id": "team_saas_delta", "park_id": "park_nj_jiangbei_new", "desk_type": "private_suite", "seat_count": 10, "event_ts": "2026-11-22T14:20:00Z", "split": "test", "converted": 0, "raw_v2_features": {"hot_desk_occupancy_ratio": 0.28, "phone_booth_density": 0.047, "fiber_bandwidth_log_score": 0.98, "team_rebook_affinity": 0.39}, "amenity_tags": ["whiteboard_wall", "wifi_6e"]}
+  ]
+}

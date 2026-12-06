@@ -1,0 +1,49 @@
+{
+  "dataset_name": "degraded_cowork_edge_cases",
+  "overlapping_generation": {
+    "generation_id": "gen_v2_conflict_draft",
+    "view_family": "cowork_desk_rank",
+    "schema_version": 2,
+    "effective_from": "2026-11-10T00:00:00Z",
+    "effective_until": "2026-11-25T00:00:00Z",
+    "slots": [
+      {"name": "hot_desk_occupancy_ratio", "dtype": "float64", "default_value": 0.5, "unit": "ratio"}
+    ]
+  },
+  "large_offset_density_series": [
+    {"park_id": "park_offset_extreme", "metric_name": "floor_area_sqmm_offset", "value": 1000000.0001},
+    {"park_id": "park_offset_extreme", "metric_name": "floor_area_sqmm_offset", "value": 1000000.0002},
+    {"park_id": "park_offset_extreme", "metric_name": "floor_area_sqmm_offset", "value": 1000000.0003},
+    {"park_id": "park_offset_extreme", "metric_name": "floor_area_sqmm_offset", "value": 1000000.0004}
+  ],
+  "constant_zero_variance_series": [
+    {"park_id": "park_quiet_constant", "metric_name": "hot_desk_occupancy_ratio", "value": 0.42},
+    {"park_id": "park_quiet_constant", "metric_name": "hot_desk_occupancy_ratio", "value": 0.42},
+    {"park_id": "park_quiet_constant", "metric_name": "hot_desk_occupancy_ratio", "value": 0.42},
+    {"park_id": "park_quiet_constant", "metric_name": "hot_desk_occupancy_ratio", "value": 0.42}
+  ],
+  "degenerate_amenity_slices": {
+    "empty_slice": {"y_true": [], "y_score": []},
+    "all_negative_slice": {"y_true": [0, 0, 0, 0, 0, 0], "y_score": [0.12, 0.25, 0.08, 0.31, 0.19, 0.05]},
+    "empty_psi_distribution": {"baseline": [0.0, 0.0, 0.0], "current": [0.0, 0.0, 0.0]}
+  },
+  "ood_synthetic_campus": {
+    "park_id": "park_ood_airport_pod",
+    "city": "Remote",
+    "cbd_tier": 9.0,
+    "metro_walk_min": 140.0,
+    "total_desks": 12,
+    "warm_bookings": 0,
+    "historical_ctr": 0.0,
+    "hot_desk_occupancy_ratio": 0.99,
+    "phone_booth_density": 0.92,
+    "monitor_4k_ratio": 0.0,
+    "fiber_bandwidth_log_score": 0.15,
+    "private_suite_ratio": 0.98
+  },
+  "mixed_length_batch_rows": [
+    {"row_id": "row_short_01", "park_id": "park_sh_zhangjiang_01", "numeric_features": [0.77, 0.066, 1.06, 0.62], "amenity_tags": ["phone_booth"], "slot_mask": [1, 1, 1, 1]},
+    {"row_id": "row_long_02", "park_id": "park_sz_nanshan_03", "numeric_features": [0.83, 0.078, 1.09, 0.74], "amenity_tags": ["dual_4k_monitor", "phone_booth", "dual_isp_fiber", "private_meeting_pod", "standing_desk", "av_conferencing", "ergonomic_chair"], "slot_mask": [1, 1, 1, 1]},
+    {"row_id": "row_masked_03", "park_id": "park_hz_future_04", "numeric_features": [0.51, 0.033, 0.91, 0.20], "amenity_tags": ["wifi_6e", "coffee_bar"], "slot_mask": [1, 1, 0, 1]}
+  ]
+}

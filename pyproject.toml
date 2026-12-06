@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cowork-desk-feats"
+version = "0.1.0"
+description = "Coworking desk recommendation feature view evolution, leakage shield, and cold-start park fallback engine"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]

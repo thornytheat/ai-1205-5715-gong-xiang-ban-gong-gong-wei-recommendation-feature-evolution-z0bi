@@ -1,0 +1,25 @@
+{
+  "policy_version": "2026.12.1",
+  "code_version": "0.1.0",
+  "seed": 5715,
+  "view_family": "cowork_desk_rank",
+  "welford_eps": 1e-8,
+  "zero_variance_threshold": 1e-12,
+  "oof_num_folds": 5,
+  "oof_smoothing_weight": 8.0,
+  "psi_eps_floor": 1e-6,
+  "psi_warn_threshold": 0.15,
+  "psi_alert_threshold": 0.25,
+  "cold_start": {
+    "min_warm_bookings": 12,
+    "temperature": 1.65,
+    "ood_z_threshold": 4.25,
+    "min_calibrated_confidence": 0.35,
+    "top_k_anchors": 3
+  },
+  "vector_assembler": {
+    "max_amenity_seq_len": 8,
+    "batch_parity_tol": 1e-6,
+    "embedding_dim": 6
+  }
+}

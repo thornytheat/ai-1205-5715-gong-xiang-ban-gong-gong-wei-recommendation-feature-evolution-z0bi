@@ -1,0 +1,17 @@
+services:
+  cowork-desk-feats:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${PORT:-18615}:8000"
+    environment:
+      PYTHONPATH: /app/src
+      COWORK_DB_PATH: /tmp/cowork_desk_feats/cowork_feats.sqlite
+      COWORK_POLICY_PATH: /app/configs/cowork_feature_policy.json
+      COWORK_SEED: "5715"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
